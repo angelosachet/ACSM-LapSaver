@@ -2,6 +2,7 @@
 #include <iostream>
 #include <windows.h>
 #include <TlHelp32.h>
+#include <shellapi.h>
 #include <algorithm>
 #include "lap_tracker.h"
 #include "websocket_broadcaster.h"
@@ -11,6 +12,7 @@
 #include "device_discovery.h"
 #include "webhook_listener.h"
 #include "button_clicker.h"
+#include "config.h"
 
 // Global pointers for signal handlers
 LapTracker* g_lapTracker = nullptr;
@@ -25,6 +27,8 @@ std::atomic<bool> g_serverDiscovered(false);
 std::atomic<bool> g_wsEnabled(false);
 std::string g_discoveredWsUrl = "";
 std::string g_eventName = "";
+std::string g_exePath = "";
+AppConfig g_config;
 
 // Console control handler
 BOOL WINAPI ConsoleCtrlHandler(DWORD dwCtrlType)
@@ -73,6 +77,33 @@ void OnClickCommand(const std::string& code)
 	{
 		// Run in separate thread to not block webhook response
 		std::thread clickThread([code]() {
+			// Wait for LapTime to change (indicates new lap started)
+			Logger::Info("[MAIN]", "Waiting for LapTime to change...");
+			int lastLapTime = -1;
+			
+			// First, get the current LapTime
+			if (g_acReader && g_acReader->IsConnected())
+			{
+				LapData lapData = g_acReader->ReadLapData();
+				lastLapTime = lapData.currentLapTime;
+				Logger::Info("[MAIN]", "Current LapTime: " + std::to_string(lastLapTime) + "ms");
+			}
+			
+			// Now wait for it to change
+			while (g_running)
+			{
+				if (g_acReader && g_acReader->IsConnected())
+				{
+					LapData lapData = g_acReader->ReadLapData();
+					if (lapData.currentLapTime != lastLapTime)
+					{
+						Logger::Info("[MAIN]", "LapTime changed! " + std::to_string(lastLapTime) + "ms -> " + std::to_string(lapData.currentLapTime) + "ms");
+						break;
+					}
+				}
+				std::this_thread::sleep_for(std::chrono::milliseconds(50));
+			}
+			
 			Logger::Info("[MAIN]", "Starting button search for code: " + code);
 			bool success = g_clicker->FindAndClick();
 			if (success)
@@ -166,6 +197,67 @@ void OnKillCommand()
 	killThread.detach();
 }
 
+// Callback for webhook autopilot commands - click button, wait 2 seconds, press Ctrl+C
+void OnAutopilotCommand()
+{
+	Logger::Info("[MAIN]", "Received autopilot command - clicking button and pressing Ctrl+C");
+	
+	// Run in separate thread to not block webhook response
+	std::thread autopilotThread([]() {
+		if (g_clicker)
+		{
+			Logger::Info("[MAIN]", "Looking for button...");
+			bool success = g_clicker->FindAndClick();
+			
+			if (success)
+			{
+				Logger::Success("[MAIN]", "Button clicked, waiting 2 seconds...");
+				std::this_thread::sleep_for(std::chrono::milliseconds(2000));
+				
+				// Press Ctrl+C
+				Logger::Info("[MAIN]", "Pressing Ctrl+C...");
+				
+				INPUT inputs[4] = {};
+				
+				// Ctrl key down
+				inputs[0].type = INPUT_KEYBOARD;
+				inputs[0].ki.wVk = VK_CONTROL;
+				
+				// C key down
+				inputs[1].type = INPUT_KEYBOARD;
+				inputs[1].ki.wVk = 'C';
+				
+				// C key up
+				inputs[2].type = INPUT_KEYBOARD;
+				inputs[2].ki.wVk = 'C';
+				inputs[2].ki.dwFlags = KEYEVENTF_KEYUP;
+				
+				// Ctrl key up
+				inputs[3].type = INPUT_KEYBOARD;
+				inputs[3].ki.wVk = VK_CONTROL;
+				inputs[3].ki.dwFlags = KEYEVENTF_KEYUP;
+				
+				SendInput(4, inputs, sizeof(INPUT));
+				
+				// Move mouse to x:1000 y:0 after Ctrl+C
+				Sleep(50);
+				g_clicker->MoveTo(1000, 0);
+				
+				Logger::Success("[MAIN]", "Autopilot sequence completed!");
+			}
+			else
+			{
+				Logger::Warning("[MAIN]", "Button not found for autopilot");
+			}
+		}
+		else
+		{
+			Logger::Warning("[MAIN]", "Button clicker not available");
+		}
+	});
+	autopilotThread.detach();
+}
+
 // Callback for WebSocket toggle from GUI
 void OnWebSocketToggle(bool enabled, const std::string& eventName)
 {
@@ -173,6 +265,12 @@ void OnWebSocketToggle(bool enabled, const std::string& eventName)
 	
 	g_wsEnabled = enabled;
 	g_eventName = eventName;
+	
+	// Save configuration to file
+	g_config.wcStatus = enabled;
+	g_config.eventName = eventName;
+	SaveConfig(g_exePath, g_config);
+	Logger::Info("[MAIN]", "Configuration saved to config.ini");
 	
 	if (enabled)
 	{
@@ -344,17 +442,119 @@ void OnLapSaved(const LapRecord& lap)
 	Logger::Success("[LAP]", "Lap saved: " + lap.lapTimeFormatted);
 }
 
+// Check if a process is running by name
+bool IsProcessRunning(const std::wstring& processName)
+{
+	HANDLE hSnapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+	if (hSnapshot == INVALID_HANDLE_VALUE)
+	{
+		return false;
+	}
+
+	PROCESSENTRY32 pe32;
+	pe32.dwSize = sizeof(PROCESSENTRY32);
+
+	if (Process32First(hSnapshot, &pe32))
+	{
+		do
+		{
+			std::wstring currentProcess(pe32.szExeFile);
+			std::transform(currentProcess.begin(), currentProcess.end(), currentProcess.begin(), ::towlower);
+			
+			std::wstring targetProcess = processName;
+			std::transform(targetProcess.begin(), targetProcess.end(), targetProcess.begin(), ::towlower);
+
+			if (currentProcess == targetProcess)
+			{
+				CloseHandle(hSnapshot);
+				return true;
+			}
+		} while (Process32Next(hSnapshot, &pe32));
+	}
+
+	CloseHandle(hSnapshot);
+	return false;
+}
+
+// Launch Assetto Corsa from Steam default path
+bool LaunchAssettoCorsa()
+{
+	const wchar_t* acPath = L"C:\\Program Files (x86)\\Steam\\steamapps\\common\\assettocorsa\\AssettoCorsa.exe";
+	
+	Logger::Info("[MAIN]", "Launching Assetto Corsa...");
+	
+	SHELLEXECUTEINFOW sei = { sizeof(sei) };
+	sei.lpVerb = L"open";
+	sei.lpFile = acPath;
+	sei.nShow = SW_SHOWNORMAL;
+	
+	if (ShellExecuteExW(&sei))
+	{
+		Logger::Success("[MAIN]", "Assetto Corsa launched successfully!");
+		return true;
+	}
+	else
+	{
+		DWORD err = GetLastError();
+		Logger::Error("[MAIN]", "Failed to launch Assetto Corsa. Error: " + std::to_string(err));
+		return false;
+	}
+}
+
 int wmain(int argc, wchar_t* argv[])
 {
 	try
 	{
-		// Set console control handler
+		// Set console control handler first
 		SetConsoleCtrlHandler(ConsoleCtrlHandler, TRUE);
 
 		// Initialize logger
 		Logger::Info("[MAIN]", "=====================================");
 		Logger::Info("[MAIN]", "AC Lap Saver - Application Started");
 		Logger::Info("[MAIN]", "=====================================");
+		
+		// Get executable path
+		wchar_t exePathW[MAX_PATH];
+		GetModuleFileNameW(nullptr, exePathW, MAX_PATH);
+		
+		// Convert to string
+		char exePathA[MAX_PATH];
+		WideCharToMultiByte(CP_UTF8, 0, exePathW, -1, exePathA, MAX_PATH, nullptr, nullptr);
+		g_exePath = std::string(exePathA);
+		Logger::Info("[CONFIG]", "Executable path: " + g_exePath);
+		
+		// Get config path
+		size_t lastSlash = g_exePath.find_last_of("\\/");
+		std::string configDir = (lastSlash != std::string::npos) ? g_exePath.substr(0, lastSlash + 1) : "";
+		std::string configPath = configDir + "config.ini";
+		Logger::Info("[CONFIG]", "Config path: " + configPath);
+		
+		// Load configuration from config.ini
+		g_config = LoadConfig(g_exePath);
+		Logger::Info("[CONFIG]", "Configuration loaded!");
+		Logger::Info("[CONFIG]", "  WC_STATUS: " + std::string(g_config.wcStatus ? "ON" : "OFF"));
+		Logger::Info("[CONFIG]", "  EVENT_NAME: '" + g_config.eventName + "'");
+
+		// Check if Assetto Corsa is running
+		Logger::Info("[MAIN]", "Checking if Assetto Corsa is running...");
+		if (IsProcessRunning(L"AssettoCorsa.exe"))
+		{
+			Logger::Success("[MAIN]", "Assetto Corsa is already running!");
+		}
+		else
+		{
+			Logger::Warning("[MAIN]", "Assetto Corsa is not running. Launching...");
+			if (!LaunchAssettoCorsa())
+			{
+				Logger::Error("[MAIN]", "Could not launch Assetto Corsa. Please start it manually.");
+			}
+			else
+			{
+				// Wait a bit for the game to start
+				Logger::Info("[MAIN]", "Waiting for Assetto Corsa to initialize...");
+				std::this_thread::sleep_for(std::chrono::seconds(5));
+			}
+		}
 
 		// Create AC reader, tracker and GUI
 		g_acReader = new ACSharedMemory();
@@ -379,6 +579,7 @@ int wmain(int argc, wchar_t* argv[])
 		// Set webhook callbacks
 		g_webhook->SetClickCallback(OnClickCommand);
 		g_webhook->SetKillCallback(OnKillCommand);
+		g_webhook->SetAutopilotCallback(OnAutopilotCommand);
 
 		// Start webhook listener
 		Logger::Info("[MAIN]", "Starting Webhook Listener on port 5001...");
@@ -412,6 +613,11 @@ int wmain(int argc, wchar_t* argv[])
 
 		// Initialize GUI
 		Logger::Info("[MAIN]", "Initializing GUI...");
+		
+		// Apply loaded config to GUI before initialization
+		g_gui->SetInitialEventName(g_config.eventName);
+		g_gui->SetInitialWsEnabled(g_config.wcStatus);
+		
 		if (!g_gui->Initialize(900, 700))
 		{
 			Logger::Error("[MAIN]", "Failed to initialize GUI");
@@ -420,6 +626,13 @@ int wmain(int argc, wchar_t* argv[])
 		
 		// Set WebSocket toggle callback
 		g_gui->SetWebSocketToggleCallback(OnWebSocketToggle);
+		
+		// If WC_STATUS was ON in config, trigger the WebSocket connection
+		if (g_config.wcStatus)
+		{
+			Logger::Info("[MAIN]", "Auto-enabling WebSocket from config...");
+			OnWebSocketToggle(true, g_config.eventName);
+		}
 
 		// Start discovery thread (will start WebSocket when server is found)
 		Logger::Info("[MAIN]", "Starting Device Discovery...");

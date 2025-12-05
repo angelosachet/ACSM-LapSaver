@@ -23,7 +23,7 @@ static void InitGdiPlus()
 }
 
 ButtonClicker::ButtonClicker()
-	: m_matchThreshold(0.98f), m_searchDelayMs(10), m_maxSearchTimeMs(5000)
+	: m_matchThreshold(0.94f), m_searchDelayMs(10), m_maxSearchTimeMs(10000)
 {
 	InitGdiPlus();
 }
@@ -500,13 +500,17 @@ bool ButtonClicker::FindAndClick()
 
 	while (true)
 	{
-		auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-			std::chrono::steady_clock::now() - startTime).count();
-
-		if (elapsed >= m_maxSearchTimeMs)
+		// Only check timeout if m_maxSearchTimeMs > 0 (0 = infinite)
+		if (m_maxSearchTimeMs > 0)
 		{
-			Logger::Warning("[CLICKER]", "Button not found within " + std::to_string(m_maxSearchTimeMs) + "ms");
-			return false;
+			auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+				std::chrono::steady_clock::now() - startTime).count();
+
+			if (elapsed >= m_maxSearchTimeMs)
+			{
+				Logger::Warning("[CLICKER]", "Button not found within " + std::to_string(m_maxSearchTimeMs) + "ms");
+				return false;
+			}
 		}
 
 		ScreenPoint pos = FindButton();
@@ -516,9 +520,9 @@ bool ButtonClicker::FindAndClick()
 			Logger::Success("[CLICKER]", "Button found at (" + std::to_string(pos.x) + ", " + std::to_string(pos.y) + ")");
 			ClickAt(pos.x, pos.y);
 			
-			// Move mouse to x:1919 y:500 after clicking
+			// Move mouse to x:1000 y:0 after clicking
 			Sleep(50);
-			MoveTo(1919, 500);
+			MoveTo(1000, 0);
 			
 			return true;
 		}
