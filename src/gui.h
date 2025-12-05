@@ -34,6 +34,11 @@ public:
 	void SetBroadcaster(WebSocketBroadcaster* broadcaster);
 	void SetWebSocketToggleCallback(std::function<void(bool, const std::string&)> callback);
 	std::string GetEventName() const;
+	
+	// Config setters (call before Initialize)
+	void SetInitialWsEnabled(bool enabled);
+	void SetInitialEventName(const std::string& name);
+	bool IsWsEnabled() const;
 
 private:
 	// Window

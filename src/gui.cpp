@@ -202,6 +202,22 @@ std::string GUI::GetEventName() const
 	return std::string(m_eventName);
 }
 
+void GUI::SetInitialWsEnabled(bool enabled)
+{
+	m_wsEnabled = enabled;
+}
+
+void GUI::SetInitialEventName(const std::string& name)
+{
+	strncpy_s(m_eventName, name.c_str(), sizeof(m_eventName) - 1);
+	m_eventName[sizeof(m_eventName) - 1] = '\0';
+}
+
+bool GUI::IsWsEnabled() const
+{
+	return m_wsEnabled;
+}
+
 void GUI::RenderFrame()
 {
 	// Start the Dear ImGui frame
@@ -383,6 +399,83 @@ void GUI::RenderDashboard()
 		(fuelPercent < 0.2f) ? ImVec4(1.0f, 0.3f, 0.3f, 1.0f) : ImVec4(0.3f, 0.6f, 0.9f, 1.0f));
 	ImGui::ProgressBar(fuelPercent, ImVec2(-1, 15), "");
 	ImGui::PopStyleColor();
+
+	ImGui::Spacing();
+
+	// Clutch
+	ImGui::Text("Clutch:");
+	ImGui::SameLine(100);
+	ImGui::PushStyleColor(ImGuiCol_PlotHistogram, ImVec4(0.6f, 0.6f, 0.2f, 1.0f));
+	ImGui::ProgressBar(data.clutch, ImVec2(200, 20), "");
+	ImGui::PopStyleColor();
+
+	ImGui::Spacing();
+
+	// Steering Angle
+	float steerNormalized = (data.steerAngle + 1.0f) / 2.0f; // -1 to 1 -> 0 to 1
+	ImGui::Text("Steering: %.1f deg", data.steerAngle * 180.0f);
+	ImGui::PushStyleColor(ImGuiCol_PlotHistogram, ImVec4(0.4f, 0.7f, 0.9f, 1.0f));
+	ImGui::ProgressBar(steerNormalized, ImVec2(200, 15), "");
+	ImGui::PopStyleColor();
+
+	ImGui::Spacing();
+	ImGui::Separator();
+	ImGui::Spacing();
+
+	// Session info
+	ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.4f, 0.8f, 1.0f, 1.0f));
+	ImGui::Text("SESSION INFO");
+	ImGui::PopStyleColor();
+	ImGui::Spacing();
+
+	// Position
+	ImGui::Text("Position: %d", data.position);
+	
+	// Pit Status
+	if (data.isInPit)
+	{
+		ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), "IN PIT");
+	}
+	else
+	{
+		ImGui::TextColored(ImVec4(0.2f, 0.8f, 0.2f, 1.0f), "ON TRACK");
+	}
+
+	// Session Time Left
+	if (data.sessionTimeLeft > 0)
+	{
+		int totalSeconds = (int)data.sessionTimeLeft;
+		int hours = totalSeconds / 3600;
+		int minutes = (totalSeconds % 3600) / 60;
+		int seconds = totalSeconds % 60;
+		if (hours > 0)
+			ImGui::Text("Session Time: %d:%02d:%02d", hours, minutes, seconds);
+		else
+			ImGui::Text("Session Time: %d:%02d", minutes, seconds);
+	}
+
+	// Track Progress
+	ImGui::Text("Track Progress: %.1f%%", data.normalizedCarPosition * 100.0f);
+	ImGui::PushStyleColor(ImGuiCol_PlotHistogram, ImVec4(0.5f, 0.8f, 0.5f, 1.0f));
+	ImGui::ProgressBar(data.normalizedCarPosition, ImVec2(-1, 10), "");
+	ImGui::PopStyleColor();
+
+	// Track Length
+	if (data.trackLength > 0)
+	{
+		ImGui::Text("Track Length: %.2f km", data.trackLength / 1000.0f);
+	}
+
+	// Status
+	const char* statusStr = "Unknown";
+	switch (data.status)
+	{
+		case AC_OFF: statusStr = "OFF"; break;
+		case AC_REPLAY: statusStr = "REPLAY"; break;
+		case AC_LIVE: statusStr = "LIVE"; break;
+		case AC_PAUSE: statusStr = "PAUSED"; break;
+	}
+	ImGui::Text("Status: %s", statusStr);
 
 	ImGui::Spacing();
 	ImGui::Separator();
