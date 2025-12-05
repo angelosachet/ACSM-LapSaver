@@ -155,6 +155,25 @@ void WebhookListener::HandleClient(SOCKET clientSocket)
 	Logger::Info("[WEBHOOK]", "Request: " + request.substr(0, 100) + "...");
 
 	// Parse HTTP request
+	// Check for POST /autopilot endpoint
+	if (request.find("POST /autopilot") != std::string::npos || 
+	    request.find("POST /Autopilot") != std::string::npos)
+	{
+		Logger::Info("[WEBHOOK]", "Received POST /autopilot request");
+		
+		if (m_autopilotCallback)
+		{
+			m_autopilotCallback();
+			SendResponse(clientSocket, 200, "{\"success\": true, \"message\": \"Autopilot command received\"}");
+		}
+		else
+		{
+			Logger::Warning("[WEBHOOK]", "No autopilot callback set");
+			SendResponse(clientSocket, 500, "{\"error\": \"No handler configured\"}");
+		}
+		return;
+	}
+
 	// Check for POST /kill endpoint
 	if (request.find("POST /kill") != std::string::npos || 
 	    request.find("POST /Kill") != std::string::npos)

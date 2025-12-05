@@ -11,6 +11,9 @@ typedef std::function<void(const std::string& code)> ClickCommandCallback;
 // Callback type for when a kill command is received
 typedef std::function<void()> KillCommandCallback;
 
+// Callback type for when an autopilot command is received
+typedef std::function<void()> AutopilotCommandCallback;
+
 class WebhookListener
 {
 public:
@@ -22,6 +25,9 @@ public:
 
 	// Set callback for kill commands
 	void SetKillCallback(KillCommandCallback callback) { m_killCallback = callback; }
+
+	// Set callback for autopilot commands
+	void SetAutopilotCallback(AutopilotCommandCallback callback) { m_autopilotCallback = callback; }
 
 	// Start listening for HTTP requests
 	bool Start();
@@ -45,4 +51,5 @@ private:
 	bool m_wsaInitialized;
 	ClickCommandCallback m_clickCallback;
 	KillCommandCallback m_killCallback;
+	AutopilotCommandCallback m_autopilotCallback;
 };
